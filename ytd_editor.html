@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>YTD Editor</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#1b1e24;color:#e8e8e8;font:13px sans-serif;height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{padding:12px 12px 8px;font-size:18px;font-weight:bold;background:#10131a;display:flex;justify-content:space-between;align-items:center;gap:8px}
+header span:first-child{white-space:nowrap}
+#name{font-size:11px;font-weight:normal;color:#9ab;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+nav,.r{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+nav{padding:6px 8px;background:#262a33}
+button,select,input,.f{background:#323844;color:#eee;border:1px solid #4a5261;border-radius:5px;padding:7px 10px;font:13px sans-serif;white-space:nowrap}
+input[type=checkbox]{width:auto;padding:0;margin:0 4px 0 0}
+select{flex:1;min-width:0}
+main{flex:1;min-height:0;display:grid;grid-template:"view" 1fr "side" 54% / 100%}
+#stage{grid-area:view;position:relative;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#fff0;background-image:linear-gradient(45deg,#2b3038 25%,transparent 25%,transparent 75%,#2b3038 75%),linear-gradient(45deg,#2b3038 25%,#20242b 25%,#20242b 75%,#2b3038 75%);background-size:16px 16px;background-position:0 0,8px 8px}
+#pv{max-width:100%;max-height:100%}
+#pvmsg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;color:#9ab;pointer-events:none}
+aside{grid-area:side;display:flex;flex-direction:column;min-height:0;overflow-y:auto;gap:6px;padding:6px 8px}
+aside>*{flex-shrink:0}
+#find{width:100%}
+#list{flex:0 0 150px;overflow-y:auto;background:#0f1217;border:1px solid #4a5261}
+#list div{padding:7px 8px;display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid #222833}
+#list div.on{background:#2f6fb5}#list small{color:#b5c4d6;white-space:nowrap}
+#list span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tinfo{background:#10131a;padding:7px 8px;border-left:3px solid #6aa8ee;line-height:1.5}
+.big{text-align:center;background:#2f6fb5;border-color:#6aa8ee;padding:10px}
+footer{padding:5px 10px;font-size:11px;background:#10131a;color:#9ab}
+@media(orientation:landscape){main{grid-template:"side view" 100% / 340px 1fr}header{padding:7px 12px}}
+</style></head><body>
+<header><span>YTD Editor</span><span id="name">belum ada file</span></header>
+<nav><label class="f">Buka<input id="open" type="file" hidden></label><button id="save">Simpan</button><button id="undo">Undo</button></nav>
+<main>
+<div id="stage"><canvas id="pv"></canvas><div id="pvmsg">Buka file .ytd untuk mulai.</div></div>
+<aside>
+<input id="find" type="search" placeholder="Cari texture...">
+<div id="list"></div>
+<div id="tinfo">Belum ada texture dipilih.</div>
+<div class="r">Kanal <select id="chan"><option value="rgba">RGBA</option><option value="rgb">RGB</option><option value="a">Alpha</option><option value="r">R</option><option value="g">G</option><option value="b">B</option></select>
+Level <select id="lvl"></select></div>
+<div class="r"><button id="epng">Ekspor PNG</button><button id="edds">Ekspor DDS</button><button id="eall">Ekspor semua PNG</button></div>
+<b>Ganti texture terpilih</b>
+<div class="r">Format <select id="ofmt"></select></div>
+<div class="r">Ukuran <select id="osize"><option value="img">Ikut ukuran gambar</option><option value="orig">Samakan dengan texture asli</option></select></div>
+<label class="r"><input type="checkbox" id="omip" checked>Buat mipmap (gambar PNG/JPG; DDS memakai mipmap miliknya)</label>
+<label class="f big">Pilih gambar atau DDS...<input id="rep" type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.dds,image/*" hidden></label>
+</aside>
+</main>
+<footer id="info">Texture dipilih lewat daftar. Simpan akan menghasilkan YTD (RSC7) baru.</footer>
+<script id="core">
+const SYS=0x50000000,GFX=0x60000000;
+const F={DXT1:0x31545844,DXT3:0x33545844,DXT5:0x35545844,ATI1:0x31495441,ATI2:0x32495441,BC7:0x20374342};
+const FI={};
+const def=(k,n,o)=>{FI[k]=Object.assign({n},o)};
+def(21,'A8R8G8B8',{bpp:4,dds:[0x41,32,0xff0000,0xff00,0xff,0xff000000]});
+def(22,'X8R8G8B8',{bpp:4,dds:[0x40,32,0xff0000,0xff00,0xff,0]});
+def(25,'A1R5G5B5',{bpp:2,dds:[0x41,16,0x7c00,0x3e0,0x1f,0x8000]});
+def(28,'A8',{bpp:1,dds:[2,8,0,0,0,0xff]});
+def(32,'A8B8G8R8',{bpp:4,dds:[0x41,32,0xff,0xff00,0xff0000,0xff000000]});
+def(50,'L8',{bpp:1,dds:[0x20000,8,0xff,0,0,0]});
+def(F.DXT1,'DXT1',{blk:8});def(F.DXT3,'DXT3',{blk:16});def(F.DXT5,'DXT5',{blk:16});
+def(F.ATI1,'ATI1 (BC4)',{blk:8});def(F.ATI2,'ATI2 (BC5)',{blk:16});def(F.BC7,'BC7',{blk:16});FI[98]=FI[F.BC7];
+const ENC=[F.DXT1,F.DXT3,F.DXT5,F.ATI1,F.ATI2,21,22,32,25,28,50];
+const bw4=v=>Math.max(1,(v+3)>>2);
+const levelSize=(fmt,w,h)=>{const f=FI[fmt];return f.blk?bw4(w)*bw4(h)*f.blk:w*h*f.bpp};
+const rowBytes=(fmt,w)=>{const f=FI[fmt];return f.blk?bw4(w)*f.blk:w*f.bpp};
+function dataSize(fmt,w,h,n){let s=0;for(let i=0;i<n;i++){s+=levelSize(fmt,w,h);w=Math.max(1,w>>1);h=Math.max(1,h>>1)}return s}
+function levelInfo(t,L){let off=0,w=t.w,h=t.h;for(let i=0;i<L;i++){off+=levelSize(t.fmt,w,h);w=Math.max(1,w>>1);h=Math.max(1,h>>1)}return{w,h,off}}
+const isPow2=v=>v>0&&(v&(v-1))===0;
+const nearPow2=v=>Math.pow(2,Math.round(Math.log2(Math.max(1,v))));
+
+/* ---------- RSC7 flags ---------- */
+function sizeFromFlags(f){f>>>=0;const s=((f>>>27)&1)+(((f>>>26)&1)*2)+(((f>>>25)&1)*4)+(((f>>>24)&1)*8)+((f>>>17)&127)*16+((f>>>11)&63)*32+((f>>>7)&15)*64+((f>>>5)&3)*128+((f>>>4)&1)*256;return 0x200*Math.pow(2,f&15)*s}
+function pageCount(f){f>>>=0;return((f>>>27)&1)+((f>>>26)&1)+((f>>>25)&1)+((f>>>24)&1)+((f>>>17)&127)+((f>>>11)&63)+((f>>>7)&15)+((f>>>5)&3)+((f>>>4)&1)}
+function flagsFor(old,need){const units=Math.max(1,Math.ceil(need/0x200));let k=0;while(Math.pow(2,k)<units)k++;const ss=Math.max(0,k-8),kk=k-ss;if(ss>15)throw Error('Ukuran data texture terlalu besar');
+ const bits=[1<<27,1<<26,1<<25,1<<24,1<<17,1<<11,1<<7,1<<5,1<<4][kk];return(((old&0xF0000000)|bits|ss)>>>0)}
+
+/* ---------- kompresi ---------- */
+async function pipe(data,S,fmt){const s=new Blob([data]).stream().pipeThrough(new S(fmt));return new Uint8Array(await new Response(s).arrayBuffer())}
+const inflate=d=>pipe(d,DecompressionStream,'deflate-raw'),deflate=d=>pipe(d,CompressionStream,'deflate-raw');
+
+/* ---------- baca YTD ---------- */
+async function parseYtd(buf){
+ const u=new Uint8Array(buf);
+ if(u.length<16||new DataView(buf).getUint32(0,true)!==0x37435352)throw Error('Bukan file YTD (header RSC7 tidak ada). File mungkin terenkripsi atau bukan resource GTA V.');
+ const hd=new DataView(buf),ver=hd.getInt32(4,true),sf=hd.getUint32(8,true),gf=hd.getUint32(12,true),sysSize=sizeFromFlags(sf),gfxSize=sizeFromFlags(gf);
+ if(sysSize<0x100||sysSize+gfxSize>0x20000000)throw Error('Flag resource tidak valid atau file terlalu besar');
+ let raw;try{raw=await inflate(u.subarray(16))}catch(e){throw Error('Isi file gagal didekompres (kemungkinan terenkripsi atau bukan YTD GTA V)')}
+ const sys=new Uint8Array(sysSize);sys.set(raw.subarray(0,Math.min(sysSize,raw.length)));
+ const gfx=new Uint8Array(gfxSize);if(raw.length>sysSize)gfx.set(raw.subarray(sysSize,Math.min(raw.length,sysSize+gfxSize)));
+ const sd=new DataView(sys.buffer);
+ const ptr=(o,base)=>{if(o<0||o+8>sysSize)return-1;const lo=sd.getUint32(o,true),hi=sd.getUint32(o+4,true);if(!lo||hi)return-1;const v=lo-base;return(lo>>>28)===(base>>>28)&&v>=0?v:-1};
+ const tp=ptr(0x30,SYS),tc=sd.getUint16(0x38,true);
+ if(tp<0||!tc||tc>2048||tp+tc*8>sysSize)throw Error('Struktur TextureDictionary tidak dikenali (bukan YTD GTA V?)');
+ const tex=[];
+ for(let i=0;i<tc;i++){
+  const to=ptr(tp+i*8,SYS);if(to<0||to+0x90>sysSize)throw Error('Texture #'+(i+1)+': pointer tidak valid');
+  const no=ptr(to+0x28,SYS);let name='';if(no>=0)for(let k=no;k<sysSize&&sys[k]&&name.length<128;k++)name+=String.fromCharCode(sys[k]);
+  const t={name:name||('texture_'+(i+1)),off:to,w:sd.getUint16(to+0x50,true),h:sd.getUint16(to+0x52,true),depth:sd.getUint16(to+0x54,true),stride:sd.getUint16(to+0x56,true),fmt:sd.getUint32(to+0x58,true),levels:sys[to+0x5D],dp:ptr(to+0x70,GFX)};
+  if(t.dp<0||t.dp>=gfxSize||!t.w||!t.h||t.w>16384||t.h>16384||!t.levels||t.levels>16)throw Error('Texture "'+t.name+'": data tidak valid (struktur tidak dikenali)');
+  tex.push(t)}
+ const order=tex.map((t,i)=>i).sort((a,b)=>tex[a].dp-tex[b].dp||a-b);
+ order.forEach((ix,k)=>{const t=tex[ix],known=!!FI[t.fmt],nx=k+1<order.length?tex[order[k+1]].dp:null,comp=known?dataSize(t.fmt,t.w,t.h,t.levels):0;
+  const slot=nx!==null?nx-t.dp:(known?comp:gfxSize-t.dp);
+  if(known&&(slot<comp||t.dp+comp>gfxSize))throw Error('Ukuran data texture "'+t.name+'" tidak cocok dengan format (struktur tidak dikenali atau ada texture yang berbagi data)');
+  t.data=gfx.slice(t.dp,t.dp+slot);t.oldOff=t.dp;t.replaced=false;t.locked=!known});
+ const pi=ptr(8,SYS);let pagesInfo=-1;
+ if(pi>=0&&pi+16<=sysSize&&sys[pi+8]===pageCount(sf)&&sys[pi+9]===pageCount(gf))pagesInfo=pi;
+ return{ver,sf,gf,sys,gfxSize,tex,pagesInfo};
+}
+
+/* ---------- tulis YTD ---------- */
+async function buildYtd(Y){
+ const sys=Y.sys.slice(),sd=new DataView(sys.buffer),order=Y.tex.map((t,i)=>i).sort((a,b)=>Y.tex[a].oldOff-Y.tex[b].oldOff||a-b);
+ let cur=0;const pos=[];
+ for(const i of order){cur=(cur+15)&~15;pos[i]=cur;cur+=Y.tex[i].data.length}
+ let gf=Y.gf,gsize=Y.gfxSize;
+ if(cur>gsize){gf=flagsFor(Y.gf,cur);gsize=sizeFromFlags(gf);if(gsize<cur)throw Error('Gagal menghitung ukuran halaman')}
+ if(gsize+sys.length>0x20000000)throw Error('Hasil terlalu besar');
+ const gfx=new Uint8Array(gsize);
+ Y.tex.forEach((t,i)=>{gfx.set(t.data,pos[i]);
+  sd.setUint16(t.off+0x50,t.w,true);sd.setUint16(t.off+0x52,t.h,true);sd.setUint16(t.off+0x56,t.stride,true);sd.setUint32(t.off+0x58,t.fmt,true);sys[t.off+0x5D]=t.levels;
+  sd.setUint32(t.off+0x70,GFX+pos[i],true);sd.setUint32(t.off+0x74,0,true)});
+ if(gf!==Y.gf&&Y.pagesInfo>=0)sys[Y.pagesInfo+9]=pageCount(gf);
+ const body=new Uint8Array(sys.length+gfx.length);body.set(sys);body.set(gfx,sys.length);
+ const z=await deflate(body),out=new Uint8Array(16+z.length),d=new DataView(out.buffer);
+ d.setUint32(0,0x37435352,true);d.setInt32(4,Y.ver,true);d.setUint32(8,Y.sf,true);d.setUint32(12,gf,true);out.set(z,16);
+ return{data:out,gf,changedFlags:gf!==Y.gf};
+}
+
+/* ---------- decoder ---------- */
+function c565(c){const r=c>>11&31,g=c>>5&63,b=c&31;return[r<<3|r>>2,g<<2|g>>4,b<<3|b>>2]}
+function bc1(s,p,px,four){
+ const c0=s[p]|s[p+1]<<8,c1=s[p+2]|s[p+3]<<8,A=c565(c0),B=c565(c1),pal=[A,B];
+ if(four||c0>c1)pal.push(A.map((v,i)=>(2*v+B[i])/3|0),A.map((v,i)=>(v+2*B[i])/3|0));else pal.push(A.map((v,i)=>(v+B[i])>>1),null);
+ const bits=(s[p+4]|s[p+5]<<8|s[p+6]<<16|s[p+7]<<24)>>>0;
+ for(let i=0;i<16;i++){const c=pal[bits>>>(2*i)&3];if(c){px[i*4]=c[0];px[i*4+1]=c[1];px[i*4+2]=c[2];px[i*4+3]=255}else px.fill(0,i*4,i*4+4)}}
+function bc4(s,p,out){
+ const a0=s[p],a1=s[p+1],pal=[a0,a1];
+ if(a0>a1)for(let j=1;j<7;j++)pal.push(((7-j)*a0+j*a1)/7|0);else{for(let j=1;j<5;j++)pal.push(((5-j)*a0+j*a1)/5|0);pal.push(0,255)}
+ const lo=s[p+2]|s[p+3]<<8|s[p+4]<<16,hi=s[p+5]|s[p+6]<<8|s[p+7]<<16;
+ for(let i=0;i<16;i++)out[i]=pal[(i<8?lo>>3*i:hi>>3*(i-8))&7]}
+function decodeLevel(fmt,w,h,s,o){
+ const f=FI[fmt],out=new Uint8ClampedArray(w*h*4);
+ if(f.blk){
+  const K=fmt==F.DXT1?1:fmt==F.DXT3?3:fmt==F.DXT5?5:fmt==F.ATI1?41:fmt==F.ATI2?42:0;if(!K)return null;
+  const bw=bw4(w),bh=bw4(h),px=new Uint8Array(64),t=new Uint8Array(16),t2=new Uint8Array(16);let p=o;
+  for(let by=0;by<bh;by++)for(let bx=0;bx<bw;bx++){
+   if(K==1)bc1(s,p,px,false);
+   else if(K==3){bc1(s,p+8,px,true);for(let i=0;i<16;i++)px[i*4+3]=((s[p+(i>>1)]>>(i&1?4:0))&15)*17}
+   else if(K==5){bc1(s,p+8,px,true);bc4(s,p,t);for(let i=0;i<16;i++)px[i*4+3]=t[i]}
+   else if(K==41){bc4(s,p,t);for(let i=0;i<16;i++){px[i*4]=px[i*4+1]=px[i*4+2]=t[i];px[i*4+3]=255}}
+   else{bc4(s,p,t);bc4(s,p+8,t2);for(let i=0;i<16;i++){const x=t[i]/127.5-1,y=t2[i]/127.5-1;px[i*4]=t[i];px[i*4+1]=t2[i];px[i*4+2]=Math.sqrt(Math.max(0,1-x*x-y*y))*127.5+127.5;px[i*4+3]=255}}
+   for(let y=0;y<4;y++){const yy=by*4+y;if(yy>=h)break;for(let x=0;x<4;x++){const xx=bx*4+x;if(xx>=w)break;const d=(yy*w+xx)*4,q=(y*4+x)*4;out[d]=px[q];out[d+1]=px[q+1];out[d+2]=px[q+2];out[d+3]=px[q+3]}}
+   p+=f.blk}
+  return out}
+ for(let i=0;i<w*h;i++){const q=o+i*f.bpp,d=i*4;let r,g,b,a=255;
+  switch(fmt){
+   case 21:b=s[q];g=s[q+1];r=s[q+2];a=s[q+3];break;
+   case 22:b=s[q];g=s[q+1];r=s[q+2];break;
+   case 32:r=s[q];g=s[q+1];b=s[q+2];a=s[q+3];break;
+   case 25:{const v=s[q]|s[q+1]<<8;a=v&0x8000?255:0;r=(v>>10&31)*255/31;g=(v>>5&31)*255/31;b=(v&31)*255/31;break}
+   default:r=g=b=s[q]}
+  out[d]=r;out[d+1]=g;out[d+2]=b;out[d+3]=a}
+ return out}
+
+/* ---------- encoder ---------- */
+const q565=(r,g,b)=>(Math.round(r*31/255)<<11)|(Math.round(g*63/255)<<5)|Math.round(b*31/255);
+function encBC1(px,out,o,alpha){
+ const mn=[255,255,255],mx=[0,0,0];let n=0,tr=false;
+ for(let i=0;i<16;i++){if(alpha&&px[i*4+3]<128){tr=true;continue}n++;for(let c=0;c<3;c++){const v=px[i*4+c];if(v<mn[c])mn[c]=v;if(v>mx[c])mx[c]=v}}
+ if(!n){out.fill(0,o,o+4);out.fill(255,o+4,o+8);return}
+ for(let c=0;c<3;c++){const k=(mx[c]-mn[c])>>4;mx[c]-=k;mn[c]+=k}
+ const m=[0,1,2].map(c=>(mn[c]+mx[c])/2);let cx=0,cy=0;
+ for(let i=0;i<16;i++){if(alpha&&px[i*4+3]<128)continue;const z=px[i*4+2]-m[2];cx+=(px[i*4]-m[0])*z;cy+=(px[i*4+1]-m[1])*z}
+ if(cx<0)[mn[0],mx[0]]=[mx[0],mn[0]];if(cy<0)[mn[1],mx[1]]=[mx[1],mn[1]];
+ let c0=q565(mx[0],mx[1],mx[2]),c1=q565(mn[0],mn[1],mn[2]);
+ if(tr?c0>c1:c0<c1)[c0,c1]=[c1,c0];
+ const A=c565(c0),B=c565(c1),four=c0>c1,pal=[A,B];
+ if(four)pal.push(A.map((v,i)=>(2*v+B[i])/3),A.map((v,i)=>(v+2*B[i])/3));else pal.push(A.map((v,i)=>(v+B[i])/2));
+ let bits=0;
+ for(let i=0;i<16;i++){let k=3;if(!(alpha&&px[i*4+3]<128)){let bd=1e9;for(let j=0;j<pal.length;j++){const p=pal[j],d=(p[0]-px[i*4])**2+(p[1]-px[i*4+1])**2+(p[2]-px[i*4+2])**2;if(d<bd){bd=d;k=j}}}bits|=k<<(2*i)}
+ out[o]=c0&255;out[o+1]=c0>>8;out[o+2]=c1&255;out[o+3]=c1>>8;out[o+4]=bits&255;out[o+5]=(bits>>8)&255;out[o+6]=(bits>>16)&255;out[o+7]=bits>>>24}
+function encBC4(px,ch,out,o){
+ let mn=255,mx=0;for(let i=0;i<16;i++){const v=px[i*4+ch];if(v<mn)mn=v;if(v>mx)mx=v}
+ out[o]=mx;out[o+1]=mn;if(mx==mn){out.fill(0,o+2,o+8);return}
+ const pal=[mx,mn];for(let j=1;j<7;j++)pal.push(((7-j)*mx+j*mn)/7);
+ let lo=0,hi=0;
+ for(let i=0;i<16;i++){const v=px[i*4+ch];let k=0,bd=1e9;for(let j=0;j<8;j++){const d=Math.abs(pal[j]-v);if(d<bd){bd=d;k=j}}if(i<8)lo|=k<<(3*i);else hi|=k<<(3*(i-8))}
+ out[o+2]=lo&255;out[o+3]=(lo>>8)&255;out[o+4]=(lo>>16)&255;out[o+5]=hi&255;out[o+6]=(hi>>8)&255;out[o+7]=(hi>>16)&255}
+function encodeLevel(fmt,w,h,rgba){
+ const f=FI[fmt];
+ if(f.blk){
+  const bw=bw4(w),bh=bw4(h),out=new Uint8Array(bw*bh*f.blk),px=new Uint8Array(64);let p=0;
+  for(let by=0;by<bh;by++)for(let bx=0;bx<bw;bx++){
+   for(let y=0;y<4;y++)for(let x=0;x<4;x++){const s=(Math.min(h-1,by*4+y)*w+Math.min(w-1,bx*4+x))*4,d=(y*4+x)*4;px[d]=rgba[s];px[d+1]=rgba[s+1];px[d+2]=rgba[s+2];px[d+3]=rgba[s+3]}
+   switch(fmt){
+    case F.DXT1:encBC1(px,out,p,true);break;
+    case F.DXT3:encBC1(px,out,p+8,false);for(let i=0;i<16;i++)out[p+(i>>1)]|=Math.round(px[i*4+3]/17)<<(i&1?4:0);break;
+    case F.DXT5:encBC1(px,out,p+8,false);encBC4(px,3,out,p);break;
+    case F.ATI1:encBC4(px,0,out,p);break;
+    case F.ATI2:encBC4(px,0,out,p);encBC4(px,1,out,p+8);break;
+    default:throw Error('Format '+f.n+' belum bisa dibuat dari gambar. Pilih format lain.')}
+   p+=f.blk}
+  return out}
+ const out=new Uint8Array(w*h*f.bpp);
+ for(let i=0;i<w*h;i++){const r=rgba[i*4],g=rgba[i*4+1],b=rgba[i*4+2],a=rgba[i*4+3],q=i*f.bpp;
+  switch(fmt){
+   case 21:out[q]=b;out[q+1]=g;out[q+2]=r;out[q+3]=a;break;
+   case 22:out[q]=b;out[q+1]=g;out[q+2]=r;out[q+3]=255;break;
+   case 32:out[q]=r;out[q+1]=g;out[q+2]=b;out[q+3]=a;break;
+   case 25:{const v=(a>=128?0x8000:0)|(Math.round(r*31/255)<<10)|(Math.round(g*31/255)<<5)|Math.round(b*31/255);out[q]=v&255;out[q+1]=v>>8;break}
+   case 28:out[q]=a;break;
+   case 50:out[q]=Math.round(.299*r+.587*g+.114*b);break}}
+ return out}
+function downLevel(p){
+ const w=Math.max(1,p.w>>1),h=Math.max(1,p.h>>1),d=new Uint8ClampedArray(w*h*4);
+ for(let y=0;y<h;y++){const y0=Math.min(p.h-1,2*y),y1=Math.min(p.h-1,2*y+1);
+  for(let x=0;x<w;x++){const x0=Math.min(p.w-1,2*x),x1=Math.min(p.w-1,2*x+1),a=(y0*p.w+x0)*4,b=(y0*p.w+x1)*4,c=(y1*p.w+x0)*4,e=(y1*p.w+x1)*4,o=(y*w+x)*4;
+   for(let k=0;k<4;k++)d[o+k]=(p.d[a+k]+p.d[b+k]+p.d[c+k]+p.d[e+k])/4}}
+ return{w,h,d}}
+function makeTexData(fmt,w,h,rgba,mip){
+ const lv=[{w,h,d:rgba}];if(mip)while(lv[lv.length-1].w>1||lv[lv.length-1].h>1)lv.push(downLevel(lv[lv.length-1]));
+ const parts=lv.map(l=>encodeLevel(fmt,l.w,l.h,l.d)),data=new Uint8Array(parts.reduce((a,b)=>a+b.length,0));let p=0;for(const x of parts){data.set(x,p);p+=x.length}
+ return{w,h,fmt,data,levels:lv.length,stride:rowBytes(fmt,w)}}
+
+/* ---------- DDS ---------- */
+function writeDds(t){
+ const f=FI[t.fmt],bc7=f.n=='BC7',data=t.data.subarray(0,dataSize(t.fmt,t.w,t.h,t.levels)),hs=bc7?148:128,out=new Uint8Array(hs+data.length),d=new DataView(out.buffer),W=(o,v)=>d.setUint32(o,v>>>0,true);
+ W(0,0x20534444);W(4,124);W(8,0x1007|(t.levels>1?0x20000:0)|(f.blk?0x80000:8));W(12,t.h);W(16,t.w);W(20,f.blk?levelSize(t.fmt,t.w,t.h):t.w*f.bpp);W(28,t.levels);W(76,32);
+ if(f.blk){W(80,4);W(84,bc7?0x30315844:t.fmt)}else f.dds.forEach((v,i)=>W(80+(i==0?0:i==1?8:(i-2)*4+12),v));
+ W(108,0x1000|(t.levels>1?0x400008:0));
+ if(bc7){W(128,98);W(132,3);W(136,0);W(140,1);W(144,0)}
+ out.set(data,hs);return out}
+function readDds(b){
+ const d=new DataView(b.buffer,b.byteOffset,b.byteLength);
+ if(b.length<128||d.getUint32(0,true)!==0x20534444)throw Error('Bukan file DDS yang valid');
+ const U=o=>d.getUint32(o,true),h=U(12),w=U(16),fl=U(8),mc=fl&0x20000?Math.max(1,U(28)):1,pf=U(80),cc=U(84),bits=U(88),R=U(92),G=U(96),B=U(100),A=U(104);
+ let fmt=0,off=128;
+ if(pf&4){
+  if(cc==0x30315844){if(b.length<148)throw Error('Header DDS terpotong');off=148;fmt={71:F.DXT1,74:F.DXT3,77:F.DXT5,80:F.ATI1,83:F.ATI2,98:F.BC7,87:21,88:22,28:32,61:50,65:28}[U(128)]||0}
+  else fmt={[F.DXT1]:F.DXT1,[F.DXT3]:F.DXT3,[F.DXT5]:F.DXT5,[F.ATI1]:F.ATI1,0x55344342:F.ATI1,[F.ATI2]:F.ATI2,0x55354342:F.ATI2}[cc]||0;
+ }else if(pf&0x40&&bits==32){if(R==0xff0000&&G==0xff00&&B==0xff)fmt=(pf&1)&&A?21:22;else if(R==0xff&&G==0xff00&&B==0xff0000)fmt=32}
+ else if(pf&0x40&&bits==16&&R==0x7c00&&G==0x3e0&&B==0x1f&&A==0x8000)fmt=25;
+ else if(pf&2&&bits==8)fmt=28;else if(pf&0x20000&&bits==8)fmt=50;
+ if(!fmt)throw Error('Format DDS ini belum didukung. Pakai DXT1, DXT3, DXT5, BC4, BC5, BC7 atau 32-bit BGRA/RGBA.');
+ if(!w||!h||w>8192||h>8192)throw Error('Ukuran DDS tidak valid (maksimal 8192)');
+ const lv=Math.min(mc,Math.floor(Math.log2(Math.max(w,h)))+1),need=dataSize(fmt,w,h,lv);
+ if(b.length-off<need)throw Error('Data DDS terpotong');
+ return{w,h,fmt,levels:lv,data:b.slice(off,off+need),stride:rowBytes(fmt,w)}}
+</script>
+<script>
+const $=i=>document.getElementById(i);
+let Y=null,sel=-1,hist=[],fileName='texture.ytd',dirty=false;
+const cur=()=>Y&&Y.tex[sel];
+const info=m=>{$('info').textContent=m};
+const snap=()=>{hist.push({sel,tex:Y.tex.map(t=>({...t}))});if(hist.length>10)hist.shift()};
+for(const [v,n] of [[0,'Sama seperti texture asli']].concat(ENC.map(k=>[k,FI[k].n])))$('ofmt').append(new Option(n,v));
+
+function renderList(){
+ const q=$('find').value.toLowerCase();
+ $('list').replaceChildren(...(Y?Y.tex:[]).flatMap((t,i)=>{
+  if(!t.name.toLowerCase().includes(q))return[];
+  const d=document.createElement('div'),a=document.createElement('span'),b=document.createElement('small');
+  a.textContent=(t.replaced?'✎ ':'')+t.name;b.textContent=`${t.w}×${t.h} ${FI[t.fmt]?FI[t.fmt].n:'fmt '+t.fmt} L${t.levels}`;
+  d.append(a,b);if(i==sel)d.className='on';d.onclick=()=>{sel=i;renderList();show()};return[d]}))}
+function show(){
+ const t=cur(),L=$('lvl');L.replaceChildren();
+ if(!t){$('tinfo').textContent='Belum ada texture dipilih.';draw();return}
+ for(let i=0;i<t.levels;i++){const l=levelInfo(t,i);L.append(new Option(`${i} (${l.w}×${l.h})`,i))}
+ let d=0;while(d<t.levels-1&&Math.max(t.w,t.h)>>d>2048)d++;L.value=d;
+ const f=FI[t.fmt];
+ $('tinfo').textContent=`${t.name} | ${t.w}×${t.h} | ${f?f.n:'format tidak dikenal ('+t.fmt+')'} | ${t.levels} level mipmap | ${(t.data.length/1024).toFixed(1)} KB`+(isPow2(t.w)&&isPow2(t.h)?'':' | BUKAN pangkat 2');
+ draw()}
+function draw(){
+ const t=cur(),c=$('pv'),x=c.getContext('2d');let rgba=null;
+ if(t&&!t.locked){const l=levelInfo(t,+$('lvl').value||0);try{rgba=decodeLevel(t.fmt,l.w,l.h,t.data,l.off);if(rgba){c.width=l.w;c.height=l.h;
+  const ch=$('chan').value,im=new ImageData(rgba,l.w,l.h),p=im.data;
+  if(ch!='rgba')for(let i=0;i<p.length;i+=4){const r=p[i],g=p[i+1],b=p[i+2],a=p[i+3];
+   if(ch=='rgb')p[i+3]=255;else{const v=ch=='a'?a:ch=='r'?r:ch=='g'?g:b;p[i]=p[i+1]=p[i+2]=v;p[i+3]=255}}
+  x.putImageData(im,0,0)}}catch(e){rgba=null}}
+ if(!rgba){c.width=c.height=1;x.clearRect(0,0,1,1)}
+ $('pvmsg').textContent=!t?'Buka file .ytd untuk mulai.':rgba?'':'Preview belum tersedia untuk format '+(FI[t.fmt]?FI[t.fmt].n:t.fmt)+'. Tetap bisa diekspor ke DDS dan diganti.'}
+$('lvl').onchange=draw;$('chan').onchange=draw;$('find').oninput=renderList;
+
+async function save(data,name,quiet){const C=window.Capacitor;
+ if(C&&C.isNativePlatform()){let s='';for(let i=0;i<data.length;i+=32768)s+=String.fromCharCode(...data.subarray(i,i+32768));
+  await C.Plugins.Filesystem.writeFile({path:'ABdul ID/YTD Editor/'+name,data:btoa(s),directory:'DOCUMENTS',recursive:true});if(!quiet)alert('Tersimpan di Documents/ABdul ID/YTD Editor/'+name)}
+ else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=name;a.click()}}
+const safe=n=>n.replace(/[^\w.-]/g,'_')||'texture';
+const guard=fn=>async(...a)=>{try{await fn(...a)}catch(e){alert(e.message)}};
+const need=()=>{if(!Y)throw Error('Buka file YTD dulu');const t=cur();if(!t)throw Error('Pilih texture dulu');return t};
+
+$('open').onchange=guard(async e=>{const f=e.target.files[0];if(!f)return;
+ try{if(dirty&&!confirm('Perubahan belum disimpan. Tetap buka file lain?'))return;
+  info('Membaca '+f.name+'...');Y=await parseYtd(await f.arrayBuffer());fileName=f.name;hist=[];dirty=false;sel=0;$('find').value='';
+  $('name').textContent=`${fileName} (${Y.tex.length} texture)`;renderList();show();info('Dibuka: '+Y.tex.length+' texture')}
+ finally{e.target.value=''}});
+async function pngBytes(t){
+ if(t.locked)throw Error('Format texture ini tidak bisa dijadikan PNG. Ekspor DDS saja.');
+ const r=decodeLevel(t.fmt,t.w,t.h,t.data,0);if(!r)throw Error('Format '+FI[t.fmt].n+' belum bisa dijadikan PNG. Ekspor DDS saja.');
+ const c=document.createElement('canvas');c.width=t.w;c.height=t.h;c.getContext('2d').putImageData(new ImageData(r,t.w,t.h),0,0);
+ const b=await new Promise(res=>c.toBlob(res,'image/png'));return new Uint8Array(await b.arrayBuffer())}
+$('epng').onclick=guard(async()=>{const t=need();await save(await pngBytes(t),safe(t.name)+'.png')});
+$('edds').onclick=guard(async()=>{const t=need();if(t.locked)throw Error('Format texture ini tidak dikenal');await save(writeDds(t),safe(t.name)+'.dds')});
+$('eall').onclick=guard(async()=>{if(!Y)throw Error('Buka file YTD dulu');const bad=[];let n=0;
+ for(const t of Y.tex){try{await save(await pngBytes(t),safe(t.name)+'.png',true);n++}catch(e){bad.push(t.name)}}
+ alert(n+' texture diekspor'+(window.Capacitor?' ke Documents/ABdul ID/YTD Editor':'')+(bad.length?'\nTidak bisa dijadikan PNG: '+bad.join(', '):''))});
+
+$('rep').onchange=guard(async e=>{const f=e.target.files[0];if(!f)return;
+ try{const t=need(),ext=f.name.split('.').pop().toLowerCase();let nd;
+  if(ext=='dds'){nd=readDds(new Uint8Array(await f.arrayBuffer()))}
+  else{
+   const bm=await createImageBitmap(f);let w=bm.width,h=bm.height;
+   if($('osize').value=='orig'){w=t.w;h=t.h}
+   if(!isPow2(w)||!isPow2(h)){const a=nearPow2(w),b=nearPow2(h);if(confirm(`Ukuran ${w}×${h} bukan pangkat 2, GTA V bisa bermasalah.\nUbah ke ${a}×${b}? (OK = ubah, Batal = pakai apa adanya)`)){w=a;h=b}}
+   if(w>8192||h>8192)throw Error('Ukuran maksimal 8192');
+   let fmt=+$('ofmt').value;if(!fmt)fmt=ENC.includes(t.fmt)?t.fmt:F.DXT5;
+   const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d',{willReadFrequently:true});x.imageSmoothingQuality='high';x.drawImage(bm,0,0,w,h);
+   info('Mengompres...');await new Promise(r=>setTimeout(r,30));
+   nd=makeTexData(fmt,w,h,x.getImageData(0,0,w,h).data,$('omip').checked)}
+  snap();Object.assign(t,nd,{replaced:true,locked:false});dirty=true;renderList();show();
+  info(`Diganti: ${t.name} jadi ${t.w}×${t.h} ${FI[t.fmt].n}, ${t.levels} level. Ketuk Simpan untuk membuat file YTD.`)}
+ finally{e.target.value=''}});
+$('undo').onclick=()=>{const h=hist.pop();if(!h||!Y)return;Y.tex=h.tex;sel=h.sel;dirty=hist.length>0;renderList();show();info('Undo')};
+$('save').onclick=guard(async()=>{
+ if(!Y)throw Error('Buka file YTD dulu');info('Membangun YTD...');await new Promise(r=>setTimeout(r,30));
+ const r=await buildYtd(Y),chk=await parseYtd(r.data.buffer);
+ if(chk.tex.length!==Y.tex.length||chk.tex.some((t,i)=>t.w!==Y.tex[i].w||t.h!==Y.tex[i].h||t.fmt!==Y.tex[i].fmt||t.levels!==Y.tex[i].levels))throw Error('Verifikasi hasil gagal, file tidak disimpan');
+ await save(r.data,fileName);dirty=false;info(`Disimpan: ${fileName} (${(r.data.length/1024).toFixed(0)} KB)`)});
+</script></body></html>
