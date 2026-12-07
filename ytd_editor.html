@@ -39,19 +39,23 @@ footer{padding:5px 10px;font-size:11px;background:#10131a;color:#9ab}
 <div id="tinfo">Belum ada texture dipilih.</div>
 <div class="r">Kanal <select id="chan"><option value="rgba">RGBA</option><option value="rgb">RGB</option><option value="a">Alpha</option><option value="r">R</option><option value="g">G</option><option value="b">B</option></select>
 Level <select id="lvl"></select></div>
-<div class="r"><button id="epng">Ekspor PNG</button><button id="edds">Ekspor DDS</button><button id="eall">Ekspor semua PNG</button></div>
+<div class="r"><button id="epng">Ekspor PNG</button><button id="edds">Ekspor DDS/ASTC</button><button id="eall">Ekspor semua PNG</button></div>
 <b>Ganti texture terpilih</b>
 <div class="r">Format <select id="ofmt"></select></div>
 <div class="r">Ukuran <select id="osize"><option value="img">Ikut ukuran gambar</option><option value="orig">Samakan dengan texture asli</option></select></div>
 <label class="r"><input type="checkbox" id="omip" checked>Buat mipmap (gambar PNG/JPG; DDS memakai mipmap miliknya)</label>
-<label class="f big">Pilih gambar atau DDS...<input id="rep" type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.dds,image/*" hidden></label>
+<label class="f big">Pilih gambar, DDS, atau ASTC...<input id="rep" type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.dds,.astc,image/*" hidden></label>
 </aside>
 </main>
 <footer id="info">Texture dipilih lewat daftar. Simpan akan menghasilkan YTD (RSC7) baru.</footer>
 <script id="core">
 const SYS=0x50000000,GFX=0x60000000;
 const F={DXT1:0x31545844,DXT3:0x33545844,DXT5:0x35545844,ATI1:0x31495441,ATI2:0x32495441,BC7:0x20374342};
-const FI={};
+const FIB={};
+const FI=new Proxy(FIB,{get(t,k){if(typeof k!=='string')return undefined;if(k in t)return t[k];const n=+k;if(!(n>0))return undefined;
+ const bx=((n>>>16)&255)-48,by=((n>>>24)&255)-48;
+ if((n&0xFFFF)===0x5341&&bx>=4&&bx<=9&&by>=4&&by<=9)return t[k]={n:'ASTC '+bx+'x'+by,blk:16,astc:[bx,by]};return undefined}});
+const astcFmt=(bx,by)=>(0x5341|((48+bx)<<16)|((48+by)<<24))>>>0;
 const def=(k,n,o)=>{FI[k]=Object.assign({n},o)};
 def(21,'A8R8G8B8',{bpp:4,dds:[0x41,32,0xff0000,0xff00,0xff,0xff000000]});
 def(22,'X8R8G8B8',{bpp:4,dds:[0x40,32,0xff0000,0xff00,0xff,0]});
@@ -61,14 +65,248 @@ def(32,'A8B8G8R8',{bpp:4,dds:[0x41,32,0xff,0xff00,0xff0000,0xff000000]});
 def(50,'L8',{bpp:1,dds:[0x20000,8,0xff,0,0,0]});
 def(F.DXT1,'DXT1',{blk:8});def(F.DXT3,'DXT3',{blk:16});def(F.DXT5,'DXT5',{blk:16});
 def(F.ATI1,'ATI1 (BC4)',{blk:8});def(F.ATI2,'ATI2 (BC5)',{blk:16});def(F.BC7,'BC7',{blk:16});FI[98]=FI[F.BC7];
-const ENC=[F.DXT1,F.DXT3,F.DXT5,F.ATI1,F.ATI2,21,22,32,25,28,50];
+const ENC=[F.DXT1,F.DXT3,F.DXT5,F.ATI1,F.ATI2,21,22,32,25,28,50,astcFmt(4,4),astcFmt(6,6),astcFmt(8,8)];
 const bw4=v=>Math.max(1,(v+3)>>2);
-const levelSize=(fmt,w,h)=>{const f=FI[fmt];return f.blk?bw4(w)*bw4(h)*f.blk:w*h*f.bpp};
-const rowBytes=(fmt,w)=>{const f=FI[fmt];return f.blk?bw4(w)*f.blk:w*f.bpp};
+const levelSize=(fmt,w,h)=>{const f=FI[fmt];return f.astc?Math.ceil(w/f.astc[0])*Math.ceil(h/f.astc[1])*16:f.blk?bw4(w)*bw4(h)*f.blk:w*h*f.bpp};
+const rowBytes=(fmt,w)=>{const f=FI[fmt];return f.astc?Math.floor(Math.ceil(w/f.astc[0])*16/f.astc[1]):f.blk?Math.max(1,Math.floor(bw4(w)*f.blk/4)):w*f.bpp};
 function dataSize(fmt,w,h,n){let s=0;for(let i=0;i<n;i++){s+=levelSize(fmt,w,h);w=Math.max(1,w>>1);h=Math.max(1,h>>1)}return s}
 function levelInfo(t,L){let off=0,w=t.w,h=t.h;for(let i=0;i<L;i++){off+=levelSize(t.fmt,w,h);w=Math.max(1,w>>1);h=Math.max(1,h>>1)}return{w,h,off}}
 const isPow2=v=>v>0&&(v&(v-1))===0;
 const nearPow2=v=>Math.pow(2,Math.round(Math.log2(Math.max(1,v))));
+
+/* ---------- ASTC ---------- */
+/* ---------- ASTC LDR decoder (2D) ---------- */
+const AQ=[[2,1,0],[3,0,1],[4,2,0],[5,0,2],[6,1,1],[8,3,0],[10,1,2],[12,2,1],[16,4,0],[20,2,2],[24,3,1],[32,5,0],[40,3,2],[48,4,1],[64,6,0],[80,4,2],[96,5,1],[128,7,0],[160,5,2],[192,6,1],[256,8,0]];
+const aqOf=lv=>AQ.find(q=>q[0]===lv);
+const COLOR_LV=[6,8,10,12,16,20,24,32,40,48,64,80,96,128,160,192,256];
+const WEIGHT_LV=[[0,0,2,3,4,5,6,8],[0,0,10,12,16,20,24,32]];
+const iseBits=(n,q)=>q[1]*n+(q[2]==1?Math.ceil(8*n/5):q[2]==2?Math.ceil(7*n/3):0);
+function aRead(a,p,n){let v=0;for(let i=0;i<n;i++)v|=(a[p+i]||0)<<i;return v}
+function decTrits(T){
+ let C,t4,t3,t2,t1,t0;
+ if(((T>>2)&7)===7){C=(((T>>5)&7)<<2)|(T&3);t4=2;t3=2}
+ else{C=T&31;if(((T>>5)&3)===3){t4=2;t3=(T>>7)&1}else{t4=(T>>7)&1;t3=(T>>5)&3}}
+ if((C&3)===3){t2=2;t1=(C>>4)&1;t0=(((C>>3)&1)<<1)|(((C>>2)&1)&(((C>>3)&1)^1))}
+ else if(((C>>2)&3)===3){t2=2;t1=2;t0=C&3}
+ else{t2=(C>>4)&1;t1=(C>>2)&3;t0=((C>>1)&1)<<1|((C&1)&(((C>>1)&1)^1))}
+ return[t0,t1,t2,t3,t4]}
+function decQuints(Q){
+ let q0,q1,q2;
+ if(((Q>>1)&3)===3&&((Q>>5)&3)===0){const b0=Q&1;q2=(b0<<2)|(((Q>>4)&1)&(b0^1))<<1|(((Q>>3)&1)&(b0^1));q1=4;q0=4}
+ else{let C;if(((Q>>1)&3)===3){q2=4;C=(((Q>>3)&3)<<3)|((((Q>>5)&3)^3)<<1)|(Q&1)}else{q2=(Q>>5)&3;C=Q&31}
+  if((C&7)===5){q1=4;q0=(C>>3)&3}else{q1=(C>>3)&3;q0=C&7}}
+ return[q0,q1,q2]}
+function readIse(a,pos,N,q){
+ const m=q[1],t=q[2],out=[];
+ if(t===0){for(let i=0;i<N;i++){out.push(aRead(a,pos,m));pos+=m}return out}
+ const tb=t===1?[2,2,1,2,1]:[3,2,2],gs=tb.length;
+ for(let g=0;g<N;g+=gs){const cnt=Math.min(gs,N-g),lows=[];let T=0,ts=0;
+  for(let i=0;i<cnt;i++){lows.push(aRead(a,pos,m));pos+=m;T|=aRead(a,pos,tb[i])<<ts;ts+=tb[i];pos+=tb[i]}
+  const d=t===1?decTrits(T):decQuints(T);for(let i=0;i<cnt;i++)out.push((d[i]<<m)|lows[i])}
+ return out}
+const UQFIX={"40":[0,255,32,223,65,190,97,158,6,249,39,216,71,184,104,151,13,242,45,210,78,177,110,145,19,236,52,203,84,171,117,138,26,229,58,197,91,164,123,132],"80":[0,255,16,239,32,223,48,207,64,191,80,175,96,159,112,143,3,252,19,236,35,220,51,204,67,188,83,172,100,155,116,139,6,249,22,233,38,217,54,201,71,184,87,168,103,152,119,136,9,246,25,230,42,213,58,197,74,181,90,165,106,149,122,133,13,242,29,226,45,210,61,194,77,178,93,162,109,146,125,130],"96":[0,255,8,247,16,239,24,231,32,223,40,215,48,207,56,199,64,191,72,183,80,175,88,167,96,159,104,151,112,143,120,135,2,253,10,245,18,237,26,229,35,220,43,212,51,204,59,196,67,188,75,180,83,172,91,164,99,156,107,148,115,140,123,132,5,250,13,242,21,234,29,226,37,218,45,210,53,202,61,194,70,185,78,177,86,169,94,161,102,153,110,145,118,137,126,129],"160":[0,255,8,247,16,239,24,231,32,223,40,215,48,207,56,199,64,191,72,183,80,175,88,167,96,159,104,151,112,143,120,135,1,254,9,246,17,238,25,230,33,222,41,214,49,206,57,198,65,190,73,182,81,174,89,166,97,158,105,150,113,142,121,134,3,252,11,244,19,236,27,228,35,220,43,212,51,204,59,196,67,188,75,180,83,172,91,164,99,156,107,148,115,140,123,132,4,251,12,243,20,235,28,227,36,219,44,211,52,203,60,195,68,187,76,179,84,171,92,163,100,155,108,147,116,139,124,131,6,249,14,241,22,233,30,225,38,217,46,209,54,201,62,193,70,185,78,177,86,169,94,161,102,153,110,145,118,137,126,129]};
+function uqColor(v,q){
+ const m=q[1],t=q[2];
+ if(t&&UQFIX[q[0]])return UQFIX[q[0]][v];
+ if(t===0){let out=0,sh=8-m;while(sh>-m){out|=sh>=0?v<<sh:v>>(-sh);sh-=m}return out&255}
+ const D=v>>m,bt=v&((1<<m)-1),a=bt&1,b=(bt>>1)&1,c=(bt>>2)&1,d=(bt>>3)&1,e=(bt>>4)&1,f=(bt>>5)&1,A=a?511:0;let B=0,C;
+ if(t===1){C=[0,204,93,44,22,11,5][m];
+  B=m==2?(b<<8|b<<4|b<<2|b<<1):m==3?(c<<8|b<<7|c<<3|b<<2|c<<1|b):m==4?(d<<8|c<<7|b<<6|d<<2|c<<1|b):m==5?(e<<8|d<<7|c<<6|b<<5|d<<1|c):m==6?(f<<8|e<<7|d<<6|c<<5|b<<4|d):0}
+ else{C=[0,113,54,26,13,6][m];
+  B=m==2?(b<<8|b<<3|b<<2):m==3?(c<<8|b<<7|c<<3|b<<2|c<<1|b):m==4?(d<<8|c<<7|b<<6|d<<2|c<<1|b):m==5?(e<<8|d<<7|c<<6|b<<5|d<<1|c):0}
+ let T=D*C+B;T^=A;return((A&0x80)|(T>>2))&255}
+function uqWeight(v,q){
+ const lv=q[0],m=q[1],t=q[2];let w;
+ if(t===0){w=m==1?(v?63:0):m==2?v*21:m==3?v*9:m==4?((v<<2)|(v>>2)):((v<<1)|(v>>4))}
+ else if(lv===3)return[0,32,64][v];else if(lv===5)return v*16;
+ else{const D=v>>m,bt=v&((1<<m)-1),a=bt&1,b=(bt>>1)&1,c=(bt>>2)&1,A=a?127:0;let B=0,C;
+  if(t===1){C=m==1?50:m==2?23:11;B=m==2?(b*69):m==3?(c<<6|b<<5|c<<1|b):0}else{C=m==1?28:13;B=m==2?(b*66):0}
+  let T=D*C+B;T^=A;w=(A&0x20)|(T>>2)}
+ return w>32?w+1:w}
+function aHash52(p){p>>>=0;p^=p>>>15;p=(p-(p<<17))>>>0;p=(p+(p<<7))>>>0;p=(p+(p<<4))>>>0;p^=p>>>5;p=(p+(p<<16))>>>0;p^=p>>>7;p^=p>>>3;p^=(p<<6)>>>0;p^=p>>>17;return p>>>0}
+function aPartition(seed,x,y,parts,small){
+ if(small){x<<=1;y<<=1}
+ seed+=(parts-1)*1024;const r=aHash52(seed);
+ let s1=r&15,s2=(r>>>4)&15,s3=(r>>>8)&15,s4=(r>>>12)&15,s5=(r>>>16)&15,s6=(r>>>20)&15,s7=(r>>>24)&15,s8=(r>>>28)&15;
+ s1*=s1;s2*=s2;s3*=s3;s4*=s4;s5*=s5;s6*=s6;s7*=s7;s8*=s8;
+ let sh1,sh2;if(seed&1){sh1=(seed&2)?4:5;sh2=parts==3?6:5}else{sh1=parts==3?6:5;sh2=(seed&2)?4:5}
+ s1>>=sh1;s2>>=sh2;s3>>=sh1;s4>>=sh2;s5>>=sh1;s6>>=sh2;s7>>=sh1;s8>>=sh2;
+ let a=(s1*x+s2*y+(r>>>14))&63,b=(s3*x+s4*y+(r>>>10))&63,c=(s5*x+s6*y+(r>>>6))&63,d=(s7*x+s8*y+(r>>>2))&63;
+ if(parts<4)d=0;if(parts<3)c=0;
+ return a>=b&&a>=c&&a>=d?0:b>=c&&b>=d?1:c>=d?2:3}
+function aBlockMode(m){
+ let R=(m>>4)&1,H=(m>>9)&1,D=(m>>10)&1,A=(m>>5)&3,X,Y;
+ if(m&3){R|=(m&3)<<1;const B=(m>>7)&3;
+  switch((m>>2)&3){case 0:X=B+4;Y=A+2;break;case 1:X=B+8;Y=A+2;break;case 2:X=A+2;Y=B+8;break;default:{const b=B&1;if(m&0x100){X=b+2;Y=A+2}else{X=A+2;Y=b+6}}}}
+ else{R|=((m>>2)&3)<<1;if(((m>>2)&3)===0)return null;const B=(m>>9)&3;
+  switch((m>>7)&3){case 0:X=12;Y=A+2;break;case 1:X=A+2;Y=12;break;case 2:X=A+6;Y=B+6;D=0;H=0;break;default:if(A===0){X=6;Y=10}else if(A===1){X=10;Y=6}else return null}}
+ if(R<2)return null;
+ return{X,Y,D,H,R}}
+const aClamp=v=>v<0?0:v>255?255:v;
+function aBT(a,b){b=(b>>1)|(a&0x80);a=(a>>1)&0x3F;if(a&0x20)a-=0x40;return[a,b]}
+const aBC=(r,g,b,a)=>[(r+b)>>1,(g+b)>>1,b,a];
+function aEndpoints(cem,v){
+ switch(cem){
+  case 0:return[[v[0],v[0],v[0],255],[v[1],v[1],v[1],255]];
+  case 1:{const l0=(v[0]>>2)|(v[1]&0xC0),l1=Math.min(255,l0+(v[1]&0x3F));return[[l0,l0,l0,255],[l1,l1,l1,255]]}
+  case 4:return[[v[0],v[0],v[0],v[2]],[v[1],v[1],v[1],v[3]]];
+  case 5:{const[o1,b0]=aBT(v[1],v[0]),[o3,b2]=aBT(v[3],v[2]);return[[b0,b0,b0,b2],[aClamp(b0+o1),aClamp(b0+o1),aClamp(b0+o1),aClamp(b2+o3)]]}
+  case 6:return[[(v[0]*v[3])>>8,(v[1]*v[3])>>8,(v[2]*v[3])>>8,255],[v[0],v[1],v[2],255]];
+  case 8:return v[1]+v[3]+v[5]>=v[0]+v[2]+v[4]?[[v[0],v[2],v[4],255],[v[1],v[3],v[5],255]]:[aBC(v[1],v[3],v[5],255),aBC(v[0],v[2],v[4],255)];
+  case 9:{const[o0,b0]=aBT(v[1],v[0]),[o2,b2]=aBT(v[3],v[2]),[o4,b4]=aBT(v[5],v[4]);
+   return o0+o2+o4>=0?[[b0,b2,b4,255],[aClamp(b0+o0),aClamp(b2+o2),aClamp(b4+o4),255]]:[aBC(aClamp(b0+o0),aClamp(b2+o2),aClamp(b4+o4),255),aBC(b0,b2,b4,255)]}
+  case 10:return[[(v[0]*v[3])>>8,(v[1]*v[3])>>8,(v[2]*v[3])>>8,v[4]],[v[0],v[1],v[2],v[5]]];
+  case 12:return v[1]+v[3]+v[5]>=v[0]+v[2]+v[4]?[[v[0],v[2],v[4],v[6]],[v[1],v[3],v[5],v[7]]]:[aBC(v[1],v[3],v[5],v[7]),aBC(v[0],v[2],v[4],v[6])];
+  case 13:{const[o0,b0]=aBT(v[1],v[0]),[o2,b2]=aBT(v[3],v[2]),[o4,b4]=aBT(v[5],v[4]),[o6,b6]=aBT(v[7],v[6]);
+   return o0+o2+o4>=0?[[b0,b2,b4,b6],[aClamp(b0+o0),aClamp(b2+o2),aClamp(b4+o4),aClamp(b6+o6)]]:[aBC(aClamp(b0+o0),aClamp(b2+o2),aClamp(b4+o4),aClamp(b6+o6)),aBC(b0,b2,b4,b6)]}
+  default:return null}}
+/* decode satu blok ke out (bx*by*4); return false kalau blok tidak valid */
+function astcBlock(s,o,bx,by,out){
+ const bits=new Uint8Array(128);for(let i=0;i<128;i++)bits[i]=(s[o+(i>>3)]>>(i&7))&1;
+ const bad=()=>{for(let i=0;i<bx*by;i++){out[i*4]=255;out[i*4+1]=0;out[i*4+2]=255;out[i*4+3]=255}return false};
+ const mode=aRead(bits,0,11);
+ if((mode&0x1FF)===0x1FC){if(mode&0x200)return bad();const c=[64,80,96,112].map(p=>aRead(bits,p,16)>>8);for(let i=0;i<bx*by;i++)for(let k=0;k<4;k++)out[i*4+k]=c[k];return true}
+ const bm=aBlockMode(mode);if(!bm)return bad();
+ const dual=bm.D,Nw=bm.X*bm.Y*(dual?2:1),wlv=WEIGHT_LV[bm.H][bm.R],wq=aqOf(wlv);
+ if(Nw>64)return bad();const wbits=iseBits(Nw,wq);if(wbits<24||wbits>96)return bad();
+ const parts=aRead(bits,11,2)+1;if(dual&&parts===4)return bad();
+ let below=128-wbits;if(dual)below-=2;const ccs=dual?aRead(bits,below,2):0;
+ let cems=[],cstart;
+ if(parts===1){cems=[aRead(bits,13,4)];cstart=17}
+ else{const hi=3*parts-4,e0=aRead(bits,23,6);if(e0&3)below-=hi;const enc=e0|((e0&3)?aRead(bits,below,hi)<<6:0);cstart=29;
+  if((enc&3)===0){const c=(enc>>2)&15;for(let i=0;i<parts;i++)cems.push(c)}
+  else{const base=(enc&3)-1,cls=[];let bp=2;for(let i=0;i<parts;i++){cls.push(((enc>>bp)&1)+base);bp++}for(let i=0;i<parts;i++){cems.push(((enc>>bp)&3)|(cls[i]<<2));bp+=2}}}
+ let nv=0;for(const c of cems)nv+=2*((c>>2)+1);if(nv>18)return bad();
+ const avail=below-cstart;let clv=0;for(const l of COLOR_LV)if(iseBits(nv,aqOf(l))<=avail)clv=l;if(!clv)return bad();
+ const cq=aqOf(clv),cvals=readIse(bits,cstart,nv,cq).map(v=>uqColor(v,cq));
+ const eps=[];let k=0;for(const c of cems){const n=2*((c>>2)+1),e=aEndpoints(c,cvals.slice(k,k+n));k+=n;if(!e)return bad();eps.push(e)}
+ const rev=new Uint8Array(128);for(let i=0;i<128;i++)rev[i]=bits[127-i];
+ const wv=readIse(rev,0,Nw,wq).map(v=>uqWeight(v,wq));
+ const seed=parts>1?aRead(bits,13,10):0,small=bx*by<31,Ds=Math.floor((1024+(bx>>1))/(bx-1)),Dt=Math.floor((1024+(by>>1))/(by-1)),pl=dual?2:1;
+ const inf=(x,y,p)=>{const gs=(Ds*x*(bm.X-1)+32)>>6,gt=(Dt*y*(bm.Y-1)+32)>>6,js=gs>>4,fs=gs&15,jt=gt>>4,ft=gt&15,v0=js+jt*bm.X,W=i=>wv[i*pl+p]|0;
+  const w11=(fs*ft+8)>>4,w10=ft-w11,w01=fs-w11,w00=16-fs-ft+w11;
+  return(W(v0)*w00+W(v0+1)*w01+W(v0+bm.X)*w10+W(v0+bm.X+1)*w11+8)>>4};
+ for(let y=0;y<by;y++)for(let x=0;x<bx;x++){
+  const pi=parts>1?aPartition(seed,x,y,parts,small):0,e=eps[pi],w0=inf(x,y,0),w1=dual?inf(x,y,1):w0,d=(y*bx+x)*4;
+  for(let c=0;c<4;c++){const w=dual&&c===ccs?w1:w0;out[d+c]=(((e[0][c]*257)*(64-w)+(e[1][c]*257)*w+32)>>6)>>8}}
+ return true}
+function decodeAstc(s,off,w,h,bx,by){
+ const out=new Uint8ClampedArray(w*h*4),bw=Math.ceil(w/bx),bh=Math.ceil(h/by),tmp=new Uint8Array(bx*by*4);let p=off,bad=0;
+ for(let j=0;j<bh;j++)for(let i=0;i<bw;i++){
+  if(!astcBlock(s,p,bx,by,tmp))bad++;
+  for(let y=0;y<by&&j*by+y<h;y++)for(let x=0;x<bx&&i*bx+x<w;x++){const d=((j*by+y)*w+i*bx+x)*4,q=(y*bx+x)*4;out[d]=tmp[q];out[d+1]=tmp[q+1];out[d+2]=tmp[q+2];out[d+3]=tmp[q+3]}
+  p+=16}
+ out.badBlocks=bad;return out}
+
+/* ---------- ASTC LDR encoder sederhana: 1 partisi, 1 plane, grid penuh ---------- */
+const E_TR=new Map(),E_QU=new Map();
+for(let T=0;T<256;T++)E_TR.set(decTrits(T).join(),T);
+for(let Q=0;Q<128;Q++){const d=decQuints(Q);if(!E_QU.has(d.join()))E_QU.set(d.join(),Q)}
+function eWriteIse(bits,pos,vals,q){
+ const m=q[1],t=q[2],put=(v,n)=>{for(let i=0;i<n;i++)bits[pos+i]=(v>>i)&1;pos+=n};
+ if(t===0){for(const v of vals)put(v,m);return pos}
+ const tb=t===1?[2,2,1,2,1]:[3,2,2],gs=tb.length,mask=(1<<m)-1;
+ for(let g=0;g<vals.length;g+=gs){
+  const cnt=Math.min(gs,vals.length-g),hi=[],lo=[];
+  for(let i=0;i<gs;i++){const v=i<cnt?vals[g+i]:0;hi.push(v>>m);lo.push(v&mask)}
+  const T=(t===1?E_TR:E_QU).get(hi.join());
+  let ts=0;for(let i=0;i<cnt;i++){put(lo[i],m);put((T>>ts)&((1<<tb[i])-1),tb[i]);ts+=tb[i]}}
+ return pos}
+/* tabel nilai tak-terkuantisasi -> indeks, per level */
+const E_CT={};
+function eColorTable(lv){
+ if(E_CT[lv])return E_CT[lv];const q=aqOf(lv),uq=[];for(let v=0;v<lv;v++)uq.push(uqColor(v,q));
+ const near=new Uint16Array(256);for(let x=0;x<256;x++){let b=0,bd=1e9;for(let v=0;v<lv;v++){const d=Math.abs(uq[v]-x);if(d<bd){bd=d;b=v}}near[x]=b}
+ return E_CT[lv]={uq,near}}
+const E_WT={};
+function eWeightTable(lv){
+ if(E_WT[lv])return E_WT[lv];const q=aqOf(lv),uq=[];for(let v=0;v<lv;v++)uq.push(uqWeight(v,q));
+ return E_WT[lv]={uq}}
+/* kandidat konfigurasi untuk ukuran blok + jumlah nilai warna */
+const E_CFG={};
+function eConfigs(bx,by,nv){
+ const key=bx+'x'+by+'/'+nv;if(E_CFG[key])return E_CFG[key];const out=[],seen=new Set();
+ for(let m=0;m<2048;m++){
+  const bm=aBlockMode(m);if(!bm||bm.D)continue;
+  const X=bm.X,Y=bm.Y;if(X>bx||Y>by||X*Y>64)continue;
+  if(X!==Math.min(bx,12)&&X*Y<Math.min(bx*by,64)*0.6)continue;
+  const wlv=WEIGHT_LV[bm.H][bm.R];if(!wlv)continue;const wb=iseBits(X*Y,aqOf(wlv));if(wb<24||wb>96)continue;
+  const avail=128-17-wb;let clv=0;for(const l of COLOR_LV)if(iseBits(nv,aqOf(l))<=avail)clv=l;
+  if(clv<12)continue;
+  const k=X+','+Y+','+wlv+','+clv;if(seen.has(k))continue;seen.add(k);
+  out.push({mode:m,X,Y,wlv,clv,full:X===bx&&Y===by,score:X*Y*Math.log2(wlv)})}
+ /* hanya yang grid terbesar, lalu pilih beberapa kombinasi presisi berbeda */
+ const maxArea=Math.max(...out.map(c=>c.X*c.Y));let c=out.filter(o=>o.X*o.Y===maxArea);
+ c.sort((a,b)=>a.wlv-b.wlv);
+ /* simpan maks 6 kandidat, tersebar dari presisi bobot rendah ke tinggi */
+ if(c.length>6){const r=[];for(let i=0;i<6;i++)r.push(c[Math.round(i*(c.length-1)/5)]);c=[...new Set(r)]}
+ return E_CFG[key]=c}
+function encodeAstcBlock(px,bx,by,alpha,dst,o){
+ /* px: bx*by*4 RGBA */
+ const n=bx*by,nv=alpha?8:6;
+ let mean=[0,0,0,0];for(let i=0;i<n;i++)for(let c=0;c<4;c++)mean[c]+=px[i*4+c];mean=mean.map(v=>v/n);
+ const chs=alpha?4:3;
+ /* sumbu utama lewat power iteration */
+ let ax=[0,0,0,0];{let v=[1,1,1,alpha?1:0];
+  const cov=[];for(let a=0;a<4;a++){cov[a]=[0,0,0,0]}
+  for(let i=0;i<n;i++){const d=[0,1,2,3].map(c=>px[i*4+c]-mean[c]);for(let a=0;a<chs;a++)for(let b=0;b<chs;b++)cov[a][b]+=d[a]*d[b]}
+  for(let it=0;it<8;it++){const w=[0,0,0,0];for(let a=0;a<chs;a++)for(let b=0;b<chs;b++)w[a]+=cov[a][b]*v[b];const l=Math.hypot(...w)||1;v=w.map(x=>x/l)}
+  ax=v}
+ let tmin=1e9,tmax=-1e9;const tv=new Float64Array(n);
+ for(let i=0;i<n;i++){let t=0;for(let c=0;c<chs;c++)t+=(px[i*4+c]-mean[c])*ax[c];tv[i]=t;if(t<tmin)tmin=t;if(t>tmax)tmax=t}
+ const clamp=v=>v<0?0:v>255?255:v;
+ let e0=[0,1,2,3].map(c=>clamp(mean[c]+ax[c]*tmin)),e1=[0,1,2,3].map(c=>clamp(mean[c]+ax[c]*tmax));
+ if(!alpha){e0[3]=255;e1[3]=255}
+ let best=null;
+ for(const cfg of eConfigs(bx,by,nv)){
+  const ct=eColorTable(cfg.clv);
+  const run=(a,b)=>{
+   const qa=a.map(v=>ct.near[Math.round(v)]),qb=b.map(v=>ct.near[Math.round(v)]);
+   const da=qa.map(i=>ct.uq[i]),db=qb.map(i=>ct.uq[i]);
+   return{qa,qb,da,db}};
+  let ep=run(e0,e1);
+  /* aturan CEM 8/12: jumlah RGB endpoint1 harus >= endpoint0 */
+  const sum=(d)=>d[0]+d[1]+d[2];
+  let swap=false;if(sum(ep.db)<sum(ep.da)){ep=run(e1,e0);swap=true;if(sum(ep.db)<sum(ep.da)){continue}}
+  const A=ep.da,B=ep.db,dir=[0,1,2,3].map(c=>B[c]-A[c]),dd=dir.slice(0,chs).reduce((s,v)=>s+v*v,0);
+  const wt=eWeightTable(cfg.wlv).uq;
+  const gw=new Int32Array(cfg.X*cfg.Y);
+  const idealT=i=>{if(dd<1)return 0;let t=0;for(let c=0;c<chs;c++)t+=(px[i*4+c]-A[c])*dir[c];return Math.min(1,Math.max(0,t/dd))};
+  const wIdx=new Int32Array(cfg.X*cfg.Y);
+  for(let gy=0;gy<cfg.Y;gy++)for(let gx=0;gx<cfg.X;gx++){
+   const x=cfg.X===1?0:Math.round(gx*(bx-1)/(cfg.X-1)),y=cfg.Y===1?0:Math.round(gy*(by-1)/(cfg.Y-1));
+   const tt=idealT(y*bx+x)*64;let bi=0,bd=1e9;for(let v=0;v<wt.length;v++){const d=Math.abs(wt[v]-tt);if(d<bd){bd=d;bi=v}}
+   wIdx[gy*cfg.X+gx]=bi}
+  /* hitung error dengan dekode nyata */
+  const w2=(x,y,pl)=>{return wIdx[0]};
+  let err=0;
+  const Ds=Math.floor((1024+(bx>>1))/(bx-1)),Dt=Math.floor((1024+(by>>1))/(by-1));
+  for(let y=0;y<by;y++)for(let x=0;x<bx;x++){
+   const gs=(Ds*x*(cfg.X-1)+32)>>6,gt=(Dt*y*(cfg.Y-1)+32)>>6,js=gs>>4,fs=gs&15,jt=gt>>4,ft=gt&15,v0=js+jt*cfg.X,W=i=>(i<wIdx.length?wt[wIdx[i]]:0)|0;
+   const w11=(fs*ft+8)>>4,w10=ft-w11,w01=fs-w11,w00=16-fs-ft+w11;
+   const w=(W(v0)*w00+W(v0+1)*w01+W(v0+cfg.X)*w10+W(v0+cfg.X+1)*w11+8)>>4,i=y*bx+x;
+   for(let c=0;c<chs;c++){const v=(((A[c]*257)*(64-w)+(B[c]*257)*w+32)>>6)>>8,d=v-px[i*4+c];err+=d*d}}
+  if(!best||err<best.err)best={err,cfg,ep,wIdx,swap,A,B}}
+ if(!best){/* fallback: blok rata-rata (void extent) */
+  dst.fill(0,o,o+16);dst[o]=0xFC;dst[o+1]=0xFD;dst.fill(0xFF,o+2,o+8);
+  for(let c=0;c<4;c++){const v=Math.round(c<3||alpha?mean[c]:255)*257;dst[o+8+c*2]=v&255;dst[o+9+c*2]=v>>8}return}
+ const{cfg,ep,wIdx,swap}=best,bits=new Uint8Array(128);
+ for(let i=0;i<11;i++)bits[i]=(cfg.mode>>i)&1;
+ const cem=alpha?12:8;for(let i=0;i<4;i++)bits[13+i]=(cem>>i)&1;
+ const vals=[];for(let c=0;c<(alpha?4:3);c++){vals.push(ep.qa[c],ep.qb[c])}
+ eWriteIse(bits,17,vals,aqOf(cfg.clv));
+ /* bobot ditulis terbalik dari bit 127 */
+ const wq=aqOf(cfg.wlv),tmp=new Uint8Array(128),total=eWriteIse(tmp,0,Array.from(wIdx),wq);
+ for(let i=0;i<total;i++)bits[127-i]=tmp[i];
+ for(let i=0;i<16;i++){let v=0;for(let b=0;b<8;b++)v|=bits[i*8+b]<<b;dst[o+i]=v}}
+function encodeAstc(w,h,rgba,bx,by){
+ const bw=Math.ceil(w/bx),bh=Math.ceil(h/by),out=new Uint8Array(bw*bh*16),px=new Uint8Array(bx*by*4);
+ let alpha=false;for(let i=3;i<rgba.length;i+=4)if(rgba[i]<255){alpha=true;break}
+ let p=0;
+ for(let j=0;j<bh;j++)for(let i=0;i<bw;i++){
+  for(let y=0;y<by;y++)for(let x=0;x<bx;x++){const s=(Math.min(h-1,j*by+y)*w+Math.min(w-1,i*bx+x))*4,d=(y*bx+x)*4;px[d]=rgba[s];px[d+1]=rgba[s+1];px[d+2]=rgba[s+2];px[d+3]=rgba[s+3]}
+  encodeAstcBlock(px,bx,by,alpha,out,p);p+=16}
+ return out}
 
 /* ---------- RSC7 flags ---------- */
 function sizeFromFlags(f){f>>>=0;const s=((f>>>27)&1)+(((f>>>26)&1)*2)+(((f>>>25)&1)*4)+(((f>>>24)&1)*8)+((f>>>17)&127)*16+((f>>>11)&63)*32+((f>>>7)&15)*64+((f>>>5)&3)*128+((f>>>4)&1)*256;return 0x200*Math.pow(2,f&15)*s}
@@ -102,31 +340,50 @@ async function parseYtd(buf){
   tex.push(t)}
  const order=tex.map((t,i)=>i).sort((a,b)=>tex[a].dp-tex[b].dp||a-b);
  order.forEach((ix,k)=>{const t=tex[ix],known=!!FI[t.fmt],nx=k+1<order.length?tex[order[k+1]].dp:null,comp=known?dataSize(t.fmt,t.w,t.h,t.levels):0;
-  const slot=nx!==null?nx-t.dp:(known?comp:gfxSize-t.dp);
+  const pg=pageList(gf).find(q=>t.dp>=q.start&&t.dp<q.start+q.size),pend=pg?pg.start+pg.size:gfxSize,lim=Math.min(pend,gfxSize),slot=known?Math.min(nx!==null&&nx>=t.dp?nx:lim,lim)-t.dp:(nx!==null?nx-t.dp:gfxSize-t.dp);
   if(known&&(slot<comp||t.dp+comp>gfxSize))throw Error('Ukuran data texture "'+t.name+'" tidak cocok dengan format (struktur tidak dikenali atau ada texture yang berbagi data)');
-  t.data=gfx.slice(t.dp,t.dp+slot);t.oldOff=t.dp;t.replaced=false;t.locked=!known});
+  t.data=gfx.slice(t.dp,t.dp+slot);t.slot=slot;t.oldOff=t.dp;t.replaced=false;t.locked=!known});
  const pi=ptr(8,SYS);let pagesInfo=-1;
  if(pi>=0&&pi+16<=sysSize&&sys[pi+8]===pageCount(sf)&&sys[pi+9]===pageCount(gf))pagesInfo=pi;
- return{ver,sf,gf,sys,gfxSize,tex,pagesInfo};
+ return{ver,sf,gf,sys,gfxSize,gfxOrig:gfx,tex,pagesInfo};
 }
 
 /* ---------- tulis YTD ---------- */
+const PCLS=[[256,4,1],[128,5,3],[64,7,15],[32,11,63],[16,17,127],[8,24,1],[4,25,1],[2,26,1],[1,27,1]];
+function pageList(f){f>>>=0;const base=0x200*Math.pow(2,f&15),out=[];let pos=0;
+ for(const[m,sh,mk]of PCLS){const n=(f>>>sh)&mk;for(let i=0;i<n;i++){out.push({start:pos,size:base*m});pos+=base*m}}return out}
+function packInto(pages,Y,sizeOf){
+ const pos=new Array(Y.tex.length),align=v=>(v+127)&~127,pg=pages.map(q=>({...q,used:0})),order=Y.tex.map((t,i)=>i).sort((a,b)=>sizeOf(Y.tex[b])-sizeOf(Y.tex[a])||a-b);
+ for(const i of order){const L=sizeOf(Y.tex[i]);let done=false;
+  for(const q of pg){const at=align(q.used);if(at+L<=q.size){pos[i]=q.start+at;q.used=at+L;done=true;break}}
+  if(!done)return null}
+ return pos}
+/* taruh data: tetap di tempat asal bila muat; kalau tidak, susun ulang per halaman (rata 128 byte, tidak melintasi halaman) */
+function layoutData(Y,sizeOf,gf){
+ if(Y.tex.every(t=>sizeOf(t)<=t.slot))return{pos:Y.tex.map(t=>t.oldOff),gf,repacked:false,grown:false};
+ let pos=packInto(pageList(gf),Y,sizeOf);if(pos)return{pos,gf,repacked:true,grown:false};
+ /* tidak muat: cari konfigurasi halaman baru yang paling hemat */
+ const cands=[];
+ for(let sft=0;sft<=15;sft++)for(const[m,sh,mk]of PCLS){const size=0x200*Math.pow(2,sft)*m;if(size>0x4000000)continue;
+  for(let n=1;n<=mk;n++){const f=(((Y.gf&0xF0000000)|sft|(n<<sh))>>>0);cands.push({f,total:size*n})}}
+ cands.sort((a,b)=>a.total-b.total);
+ for(const c of cands){if(c.total>0x10000000)break;pos=packInto(pageList(c.f),Y,sizeOf);if(pos)return{pos,gf:c.f,repacked:true,grown:true}}
+ throw Error('Texture baru terlalu besar untuk file ini. Pakai ukuran yang lebih kecil atau format yang lebih hemat.')}
 async function buildYtd(Y){
- const sys=Y.sys.slice(),sd=new DataView(sys.buffer),order=Y.tex.map((t,i)=>i).sort((a,b)=>Y.tex[a].oldOff-Y.tex[b].oldOff||a-b);
- let cur=0;const pos=[];
- for(const i of order){cur=(cur+15)&~15;pos[i]=cur;cur+=Y.tex[i].data.length}
- let gf=Y.gf,gsize=Y.gfxSize;
- if(cur>gsize){gf=flagsFor(Y.gf,cur);gsize=sizeFromFlags(gf);if(gsize<cur)throw Error('Gagal menghitung ukuran halaman')}
+ const sys=Y.sys.slice(),sd=new DataView(sys.buffer),sizeOf=t=>t.locked?t.data.length:dataSize(t.fmt,t.w,t.h,t.levels);
+ const lay=layoutData(Y,sizeOf,Y.gf),gf=lay.gf,gsize=sizeFromFlags(gf);
  if(gsize+sys.length>0x20000000)throw Error('Hasil terlalu besar');
  const gfx=new Uint8Array(gsize);
- Y.tex.forEach((t,i)=>{gfx.set(t.data,pos[i]);
+ /* data lama yang tidak tersentuh disalin apa adanya (termasuk celah/padding di antara texture) */
+ if(!lay.repacked){const og=Y.gfxOrig;if(og)gfx.set(og.subarray(0,Math.min(og.length,gsize)))}
+ Y.tex.forEach((t,i)=>{const L=sizeOf(t);gfx.set(t.data.subarray(0,L),lay.pos[i]);
   sd.setUint16(t.off+0x50,t.w,true);sd.setUint16(t.off+0x52,t.h,true);sd.setUint16(t.off+0x56,t.stride,true);sd.setUint32(t.off+0x58,t.fmt,true);sys[t.off+0x5D]=t.levels;
-  sd.setUint32(t.off+0x70,GFX+pos[i],true);sd.setUint32(t.off+0x74,0,true)});
+  sd.setUint32(t.off+0x70,GFX+lay.pos[i],true);sd.setUint32(t.off+0x74,0,true)});
  if(gf!==Y.gf&&Y.pagesInfo>=0)sys[Y.pagesInfo+9]=pageCount(gf);
  const body=new Uint8Array(sys.length+gfx.length);body.set(sys);body.set(gfx,sys.length);
  const z=await deflate(body),out=new Uint8Array(16+z.length),d=new DataView(out.buffer);
  d.setUint32(0,0x37435352,true);d.setInt32(4,Y.ver,true);d.setUint32(8,Y.sf,true);d.setUint32(12,gf,true);out.set(z,16);
- return{data:out,gf,changedFlags:gf!==Y.gf};
+ return{data:out,gf,changedFlags:gf!==Y.gf,repacked:lay.repacked,grown:lay.grown};
 }
 
 /* ---------- decoder ---------- */
@@ -142,7 +399,9 @@ function bc4(s,p,out){
  const lo=s[p+2]|s[p+3]<<8|s[p+4]<<16,hi=s[p+5]|s[p+6]<<8|s[p+7]<<16;
  for(let i=0;i<16;i++)out[i]=pal[(i<8?lo>>3*i:hi>>3*(i-8))&7]}
 function decodeLevel(fmt,w,h,s,o){
- const f=FI[fmt],out=new Uint8ClampedArray(w*h*4);
+ const f=FI[fmt];
+ if(f.astc)return decodeAstc(s,o,w,h,f.astc[0],f.astc[1]);
+ const out=new Uint8ClampedArray(w*h*4);
  if(f.blk){
   const K=fmt==F.DXT1?1:fmt==F.DXT3?3:fmt==F.DXT5?5:fmt==F.ATI1?41:fmt==F.ATI2?42:0;if(!K)return null;
   const bw=bw4(w),bh=bw4(h),px=new Uint8Array(64),t=new Uint8Array(16),t2=new Uint8Array(16);let p=o;
@@ -191,6 +450,7 @@ function encBC4(px,ch,out,o){
  out[o+2]=lo&255;out[o+3]=(lo>>8)&255;out[o+4]=(lo>>16)&255;out[o+5]=hi&255;out[o+6]=(hi>>8)&255;out[o+7]=(hi>>16)&255}
 function encodeLevel(fmt,w,h,rgba){
  const f=FI[fmt];
+ if(f.astc)return encodeAstc(w,h,rgba,f.astc[0],f.astc[1]);
  if(f.blk){
   const bw=bw4(w),bh=bw4(h),out=new Uint8Array(bw*bh*f.blk),px=new Uint8Array(64);let p=0;
   for(let by=0;by<bh;by++)for(let bx=0;bx<bw;bx++){
@@ -221,10 +481,22 @@ function downLevel(p){
    for(let k=0;k<4;k++)d[o+k]=(p.d[a+k]+p.d[b+k]+p.d[c+k]+p.d[e+k])/4}}
  return{w,h,d}}
 function makeTexData(fmt,w,h,rgba,mip){
- const lv=[{w,h,d:rgba}];if(mip)while(lv[lv.length-1].w>1||lv[lv.length-1].h>1)lv.push(downLevel(lv[lv.length-1]));
+ const lv=[{w,h,d:rgba}];const stop=FI[fmt].astc?2:1;if(mip)while(Math.max(lv[lv.length-1].w,lv[lv.length-1].h)>stop)lv.push(downLevel(lv[lv.length-1]));
  const parts=lv.map(l=>encodeLevel(fmt,l.w,l.h,l.d)),data=new Uint8Array(parts.reduce((a,b)=>a+b.length,0));let p=0;for(const x of parts){data.set(x,p);p+=x.length}
  return{w,h,fmt,data,levels:lv.length,stride:rowBytes(fmt,w)}}
 
+/* ---------- file .astc ---------- */
+function writeAstc(t){const f=FI[t.fmt],[bx,by]=f.astc,n=levelSize(t.fmt,t.w,t.h),o=new Uint8Array(16+n),d=new DataView(o.buffer);
+ d.setUint32(0,0x5CA1AB13,true);o[4]=bx;o[5]=by;o[6]=1;for(let i=0;i<3;i++){o[7+i]=(t.w>>(8*i))&255;o[10+i]=(t.h>>(8*i))&255}o[13]=1;o.set(t.data.subarray(0,n),16);return o}
+function readAstc(b,mip){
+ const d=new DataView(b.buffer,b.byteOffset,b.byteLength);if(b.length<16||d.getUint32(0,true)!==0x5CA1AB13)throw Error('Bukan file .astc yang valid');
+ const bx=b[4],by=b[5],bz=b[6],w=b[7]|b[8]<<8|b[9]<<16,h=b[10]|b[11]<<8|b[12]<<16;
+ if(bz!==1||!(bx>=4&&bx<=9&&by>=4&&by<=9))throw Error('Ukuran blok ASTC '+bx+'x'+by+'x'+bz+' belum didukung (pakai 4x4 sampai 9x9, 2D)');
+ const fmt=astcFmt(bx,by),n=levelSize(fmt,w,h);if(b.length-16<n)throw Error('Data .astc terpotong');
+ let parts=[b.slice(16,16+n)],lv=1;
+ if(mip&&Math.max(w,h)>2){let cur={w,h,d:decodeAstc(b,16,w,h,bx,by)};while(Math.max(cur.w,cur.h)>2){cur=downLevel(cur);parts.push(encodeAstc(cur.w,cur.h,cur.d,bx,by));lv++}}
+ const data=new Uint8Array(parts.reduce((a,x)=>a+x.length,0));let p=0;for(const x of parts){data.set(x,p);p+=x.length}
+ return{w,h,fmt,levels:lv,data,stride:rowBytes(fmt,w)}}
 /* ---------- DDS ---------- */
 function writeDds(t){
  const f=FI[t.fmt],bc7=f.n=='BC7',data=t.data.subarray(0,dataSize(t.fmt,t.w,t.h,t.levels)),hs=bc7?148:128,out=new Uint8Array(hs+data.length),d=new DataView(out.buffer),W=(o,v)=>d.setUint32(o,v>>>0,true);
@@ -269,7 +541,7 @@ function show(){
  const t=cur(),L=$('lvl');L.replaceChildren();
  if(!t){$('tinfo').textContent='Belum ada texture dipilih.';draw();return}
  for(let i=0;i<t.levels;i++){const l=levelInfo(t,i);L.append(new Option(`${i} (${l.w}×${l.h})`,i))}
- let d=0;while(d<t.levels-1&&Math.max(t.w,t.h)>>d>2048)d++;L.value=d;
+ let d=0;const lim=(FI[t.fmt]&&FI[t.fmt].astc)?1024:2048;while(d<t.levels-1&&Math.max(t.w,t.h)>>d>lim)d++;L.value=d;
  const f=FI[t.fmt];
  $('tinfo').textContent=`${t.name} | ${t.w}×${t.h} | ${f?f.n:'format tidak dikenal ('+t.fmt+')'} | ${t.levels} level mipmap | ${(t.data.length/1024).toFixed(1)} KB`+(isPow2(t.w)&&isPow2(t.h)?'':' | BUKAN pangkat 2');
  draw()}
@@ -281,7 +553,7 @@ function draw(){
    if(ch=='rgb')p[i+3]=255;else{const v=ch=='a'?a:ch=='r'?r:ch=='g'?g:b;p[i]=p[i+1]=p[i+2]=v;p[i+3]=255}}
   x.putImageData(im,0,0)}}catch(e){rgba=null}}
  if(!rgba){c.width=c.height=1;x.clearRect(0,0,1,1)}
- $('pvmsg').textContent=!t?'Buka file .ytd untuk mulai.':rgba?'':'Preview belum tersedia untuk format '+(FI[t.fmt]?FI[t.fmt].n:t.fmt)+'. Tetap bisa diekspor ke DDS dan diganti.'}
+ $('pvmsg').textContent=!t?'Buka file .ytd untuk mulai.':rgba?'':'Preview belum tersedia untuk format '+(FI[t.fmt]?FI[t.fmt].n:t.fmt)+'. Tetap bisa diganti; jika format tidak dikenal, texture ini dikunci.'}
 $('lvl').onchange=draw;$('chan').onchange=draw;$('find').oninput=renderList;
 
 async function save(data,name,quiet){const C=window.Capacitor;
@@ -298,12 +570,12 @@ $('open').onchange=guard(async e=>{const f=e.target.files[0];if(!f)return;
   $('name').textContent=`${fileName} (${Y.tex.length} texture)`;renderList();show();info('Dibuka: '+Y.tex.length+' texture')}
  finally{e.target.value=''}});
 async function pngBytes(t){
- if(t.locked)throw Error('Format texture ini tidak bisa dijadikan PNG. Ekspor DDS saja.');
+ if(t.locked)throw Error('Format texture ini tidak bisa dijadikan PNG. Ekspor DDS/ASTC saja.');
  const r=decodeLevel(t.fmt,t.w,t.h,t.data,0);if(!r)throw Error('Format '+FI[t.fmt].n+' belum bisa dijadikan PNG. Ekspor DDS saja.');
  const c=document.createElement('canvas');c.width=t.w;c.height=t.h;c.getContext('2d').putImageData(new ImageData(r,t.w,t.h),0,0);
  const b=await new Promise(res=>c.toBlob(res,'image/png'));return new Uint8Array(await b.arrayBuffer())}
 $('epng').onclick=guard(async()=>{const t=need();await save(await pngBytes(t),safe(t.name)+'.png')});
-$('edds').onclick=guard(async()=>{const t=need();if(t.locked)throw Error('Format texture ini tidak dikenal');await save(writeDds(t),safe(t.name)+'.dds')});
+$('edds').onclick=guard(async()=>{const t=need();if(t.locked)throw Error('Format texture ini tidak dikenal');await save(FI[t.fmt].astc?writeAstc(t):writeDds(t),safe(t.name)+(FI[t.fmt].astc?'.astc':'.dds'))});
 $('eall').onclick=guard(async()=>{if(!Y)throw Error('Buka file YTD dulu');const bad=[];let n=0;
  for(const t of Y.tex){try{await save(await pngBytes(t),safe(t.name)+'.png',true);n++}catch(e){bad.push(t.name)}}
  alert(n+' texture diekspor'+(window.Capacitor?' ke Documents/ABdul ID/YTD Editor':'')+(bad.length?'\nTidak bisa dijadikan PNG: '+bad.join(', '):''))});
@@ -311,12 +583,13 @@ $('eall').onclick=guard(async()=>{if(!Y)throw Error('Buka file YTD dulu');const 
 $('rep').onchange=guard(async e=>{const f=e.target.files[0];if(!f)return;
  try{const t=need(),ext=f.name.split('.').pop().toLowerCase();let nd;
   if(ext=='dds'){nd=readDds(new Uint8Array(await f.arrayBuffer()))}
+  else if(ext=='astc'){info('Memproses...');await new Promise(r=>setTimeout(r,30));nd=readAstc(new Uint8Array(await f.arrayBuffer()),$('omip').checked)}
   else{
    const bm=await createImageBitmap(f);let w=bm.width,h=bm.height;
    if($('osize').value=='orig'){w=t.w;h=t.h}
    if(!isPow2(w)||!isPow2(h)){const a=nearPow2(w),b=nearPow2(h);if(confirm(`Ukuran ${w}×${h} bukan pangkat 2, GTA V bisa bermasalah.\nUbah ke ${a}×${b}? (OK = ubah, Batal = pakai apa adanya)`)){w=a;h=b}}
    if(w>8192||h>8192)throw Error('Ukuran maksimal 8192');
-   let fmt=+$('ofmt').value;if(!fmt)fmt=ENC.includes(t.fmt)?t.fmt:F.DXT5;
+   let fmt=+$('ofmt').value;if(!fmt)fmt=FI[t.fmt]&&(ENC.includes(t.fmt)||FI[t.fmt].astc)?t.fmt:F.DXT5;
    const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d',{willReadFrequently:true});x.imageSmoothingQuality='high';x.drawImage(bm,0,0,w,h);
    info('Mengompres...');await new Promise(r=>setTimeout(r,30));
    nd=makeTexData(fmt,w,h,x.getImageData(0,0,w,h).data,$('omip').checked)}
@@ -328,5 +601,5 @@ $('save').onclick=guard(async()=>{
  if(!Y)throw Error('Buka file YTD dulu');info('Membangun YTD...');await new Promise(r=>setTimeout(r,30));
  const r=await buildYtd(Y),chk=await parseYtd(r.data.buffer);
  if(chk.tex.length!==Y.tex.length||chk.tex.some((t,i)=>t.w!==Y.tex[i].w||t.h!==Y.tex[i].h||t.fmt!==Y.tex[i].fmt||t.levels!==Y.tex[i].levels))throw Error('Verifikasi hasil gagal, file tidak disimpan');
- await save(r.data,fileName);dirty=false;info(`Disimpan: ${fileName} (${(r.data.length/1024).toFixed(0)} KB)`)});
+ await save(r.data,fileName);dirty=false;info(`Disimpan: ${fileName} (${(r.data.length/1024).toFixed(0)} KB)`+(r.grown?' | ukuran/jumlah halaman diubah agar muat':r.repacked?' | data texture disusun ulang':''))});
 </script></body></html>
